@@ -33,7 +33,7 @@ on:
         type: boolean
 
 concurrency:
-  group: manual-release
+  group: manual-release-${{ github.actor_id }}-${{ github.triggering_actor }}
   cancel-in-progress: false
 
 permissions:
@@ -41,7 +41,7 @@ permissions:
 
 jobs:
   derive-version:
-    if: github.ref == 'refs/heads/main'
+    if: github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner && (github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     outputs:
       latest: ${{ steps.version.outputs.latest }}
@@ -142,6 +142,7 @@ jobs:
           echo "Computed next tag: ${next}"
 
   prepare:
+    if: github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner
     needs: derive-version
     runs-on: ubuntu-24.04
     permissions:
@@ -182,6 +183,7 @@ jobs:
         run: echo "Preview only"
 
   build-macos:
+    if: github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner
     needs: [derive-version, prepare]
     strategy:
       fail-fast: false
@@ -330,7 +332,7 @@ jobs:
   verify-release:
     name: Verify draft ${{ needs.derive-version.outputs.next }} ${{ needs.derive-version.outputs.revision }}
     needs: [derive-version, build-macos]
-    if: inputs.publish
+    if: github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner && (inputs.publish)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

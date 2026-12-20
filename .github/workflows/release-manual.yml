@@ -17,13 +17,17 @@ on:
           - patch
           - minor
           - major
+      changes:
+        description: User-visible changes (required when publishing)
+        required: false
+        type: string
       publish:
-        description: Publish GitHub Release and push new tag
+        description: Publish a verified immutable GitHub release
         required: true
-        default: true
+        default: false
         type: boolean
       run_tests:
-        description: Run unit tests before publishing
+        description: Run unit tests on a preview build (always run when publishing)
         required: true
         default: false
         type: boolean
@@ -35,27 +39,39 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
+permissions:
+  contents: read
+
 jobs:
   derive-version:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       latest: ${{ steps.version.outputs.latest }}
       next: ${{ steps.version.outputs.next }}
       mode: ${{ steps.version.outputs.mode }}
+      revision: ${{ steps.version.outputs.revision }}
     steps:
       - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Derive next version tag
         id: version
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          BUMP: ${{ inputs.bump }}
+          CHANGES: ${{ inputs.changes }}
         run: |
           set -euo pipefail
-          git fetch --tags --force
-
-          input_tag="${{ inputs.tag }}"
+          if [[ "${{ inputs.publish }}" == true && ! "$CHANGES" =~ [^[:space:]] ]]; then
+            echo "Describe the user-visible changes before publishing."
+            exit 1
+          fi
+          input_tag="$INPUT_TAG"
           if [[ -n "${input_tag}" ]]; then
             if [[ ! "${input_tag}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
               echo "Input tag '${input_tag}' is not semver (expected vX.Y.Z)." >&2
@@ -68,12 +84,15 @@ jobs:
             fi
             echo "latest=${input_tag}" >> "$GITHUB_OUTPUT"
             echo "next=${input_tag}" >> "$GITHUB_OUTPUT"
+            revision="$(git rev-parse "refs/tags/${input_tag}^{commit}")"
+            git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
+            echo "revision=$revision" >> "$GITHUB_OUTPUT"
             echo "mode=existing" >> "$GITHUB_OUTPUT"
             echo "Using existing tag: ${input_tag}"
             exit 0
           fi
 
-          latest="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+          latest="$(git tag --list 'v*' --sort=-v:refname | sed -n '1p')"
           if [[ -z "${latest}" ]]; then
             latest="v0.0.0"
           fi
@@ -87,7 +106,7 @@ jobs:
           minor="${BASH_REMATCH[2]}"
           patch="${BASH_REMATCH[3]}"
 
-          case "${{ inputs.bump }}" in
+          case "${BUMP}" in
             major)
               major=$((major + 1))
               minor=0
@@ -101,7 +120,7 @@ jobs:
               patch=$((patch + 1))
               ;;
             *)
-              echo "Unsupported bump type: ${{ inputs.bump }}" >&2
+              echo "Unsupported bump type: ${BUMP}" >&2
               exit 1
               ;;
           esac
@@ -114,6 +133,7 @@ jobs:
 
           echo "latest=${latest}" >> "$GITHUB_OUTPUT"
           echo "next=${next}" >> "$GITHUB_OUTPUT"
+          echo "revision=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "mode=new" >> "$GITHUB_OUTPUT"
           echo "Computed next tag: ${next}"
 
@@ -133,14 +153,15 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          fetch-depth: 0
+          ref: ${{ needs.derive-version.outputs.revision }}
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55
         with:
-          python-version: "3.9"
+          python-version: "3.11"
 
       - name: Create virtualenv
         run: python -m venv .venv
@@ -221,7 +242,7 @@ jobs:
           cat "dist/razecli-onedir-macos-${{ matrix.arch }}.tar.gz.sha256"
 
       - name: Run unit tests
-        if: ${{ inputs.run_tests }}
+        if: inputs.publish || inputs.run_tests
         run: .venv/bin/python -m unittest discover -s tests -q
 
       - name: Upload build artifact
@@ -246,17 +267,6 @@ jobs:
       contents: write
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.RELEASE_PAT != '' && secrets.RELEASE_PAT || github.token }}
-
-      - name: Setup Python
-        uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55
-        with:
-          python-version: "3.11"
-
       - name: Download arm64 artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -275,59 +285,65 @@ jobs:
           set -euo pipefail
           cp dist/arm64/* dist/
           cp dist/x86_64/* dist/
-          ls -la dist
 
-      - name: Generate Homebrew formula file (optional tap usage)
-        shell: bash
-        run: |
-          set -euo pipefail
-          arm_sha="$(awk '{print $1}' dist/razecli-onedir-macos-arm64.tar.gz.sha256)"
-          x86_sha="$(awk '{print $1}' dist/razecli-onedir-macos-x86_64.tar.gz.sha256)"
-          python scripts/generate_homebrew_formula.py \
-            --repository "${{ github.repository }}" \
-            --tag "${{ needs.derive-version.outputs.next }}" \
-            --asset-name-arm64 "razecli-onedir-macos-arm64.tar.gz" \
-            --asset-sha256-arm64 "${arm_sha}" \
-            --asset-name-x86-64 "razecli-onedir-macos-x86_64.tar.gz" \
-            --asset-sha256-x86-64 "${x86_sha}" \
-            --out "dist/razecli.rb"
-          cat dist/razecli.rb
-
-      - name: Create and push tag
-        if: ${{ needs.derive-version.outputs.mode == 'new' }}
-        shell: bash
+      - name: Verify the draft before publishing
         env:
-          PUSH_TOKEN: ${{ secrets.RELEASE_PAT != '' && secrets.RELEASE_PAT || github.token }}
+          GH_TOKEN: ${{ github.token }}
+          CHANGES: ${{ inputs.changes }}
+          TAG: ${{ needs.derive-version.outputs.next }}
+          REVISION: ${{ needs.derive-version.outputs.revision }}
+          TOOL: razecli
+          TITLE: RazeCLI
+        shell: bash
         run: |
           set -euo pipefail
-          tag="${{ needs.derive-version.outputs.next }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git remote set-url origin "https://x-access-token:${PUSH_TOKEN}@github.com/${{ github.repository }}.git"
-          git tag -a "${tag}" -m "Release ${tag}"
-          git push origin "${tag}"
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
-        with:
-          token: ${{ secrets.RELEASE_PAT != '' && secrets.RELEASE_PAT || github.token }}
-          tag_name: ${{ needs.derive-version.outputs.next }}
-          name: ${{ needs.derive-version.outputs.next }}
-          files: |
-            dist/razecli-macos-arm64
-            dist/razecli-macos-arm64.sha256
-            dist/razecli-onedir-macos-arm64.tar.gz
-            dist/razecli-onedir-macos-arm64.tar.gz.sha256
-            dist/razecli-macos-x86_64
-            dist/razecli-macos-x86_64.sha256
-            dist/razecli-onedir-macos-x86_64.tar.gz
-            dist/razecli-onedir-macos-x86_64.tar.gz.sha256
-            dist/razecli.rb
-          body: |
-            Automated manual release build.
-
-            Previous tag: ${{ needs.derive-version.outputs.latest }}
-            Bump: ${{ inputs.bump }}
-            Included binaries:
-            - macOS arm64
-            - macOS x86_64
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CHANGES" =~ [^[:space:]] ]] || { echo "Describe the user-visible changes first."; exit 1; }
+          if grep -Eiq 'co[-]authored-by|generated by|/([U]sers|private|home)/|BEGIN .*PRIVATE KEY|github_pat_|gh[pousr]_' <<< "$CHANGES"; then
+            echo "Review the release text for private content."
+            exit 1
+          fi
+          if [[ "${{ needs.derive-version.outputs.mode }}" == existing ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$REVISION"
+          fi
+          version="${TAG#v}"
+          cd dist
+          files=()
+          for arch in arm64 x86_64; do
+            for file in "razecli-macos-$arch" "razecli-onedir-macos-$arch.tar.gz"; do
+              files+=("$file" "$file.sha256")
+            done
+          done
+          for file in "${files[@]}"; do
+            test -s "$file"
+            test ! -L "$file"
+          done
+          for file in "${files[@]}"; do
+            if [[ "$file" != *.sha256 ]]; then
+              test "$(sha256sum "$file" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$file.sha256")"
+            fi
+          done
+          {
+            printf '## What changed\n\n%s\n\n' "$CHANGES"
+            printf '## Install on macOS\n\n```sh\nbrew install compilererrors/tap/%s\n%s --help\n```\n\n' "$TOOL" "$TOOL"
+            printf '%s\n' 'Choose `arm64` for Apple silicon or `x86_64` for Intel. The standalone file runs on its own. Keep the files from the faster-starting `onedir` archive together. Each download has a matching SHA-256 checksum.'
+          } > ../notes.md
+          gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$REVISION" \
+            --title "$TITLE $version" --notes-file ../notes.md --draft
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets,targetCommitish,tagName > ../draft.json
+          python3 - "${files[@]}" <<'PY'
+          import hashlib, json, os, sys
+          from pathlib import Path
+          draft = json.loads(Path("../draft.json").read_text())
+          if not draft["isDraft"] or draft["tagName"] != os.environ["TAG"]:
+              sys.exit("Unexpected release")
+          if draft["targetCommitish"] != os.environ["REVISION"]:
+              sys.exit("Unexpected release source")
+          expected = {p.name: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest() for p in map(Path, sys.argv[1:])}
+          actual = {a["name"]: a["digest"] for a in draft["assets"]}
+          if len(draft["assets"]) != len(expected) or actual != expected:
+              sys.exit("Release files differ. Draft left unpublished.")
+          PY
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isImmutable --jq .isImmutable)" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$REVISION"

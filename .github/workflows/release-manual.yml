@@ -18,16 +18,16 @@ on:
           - minor
           - major
       changes:
-        description: User-visible changes (required when publishing)
+        description: User-visible changes (required when preparing a draft)
         required: false
         type: string
       publish:
-        description: Publish a verified release. Use scripts/release.sh to also update Homebrew.
+        description: Prepare a tested draft. Use scripts/release.sh locally to publish and update Homebrew.
         required: true
         default: false
         type: boolean
       run_tests:
-        description: Run unit tests on a preview build (always run when publishing)
+        description: Run unit tests on a preview build (always run when preparing a draft)
         required: true
         default: false
         type: boolean
@@ -327,8 +327,8 @@ jobs:
                   sys.exit("Uploaded asset differs from the tested build")
           PY
 
-  publish-release:
-    name: Publish ${{ needs.derive-version.outputs.next }}
+  verify-release:
+    name: Verify draft ${{ needs.derive-version.outputs.next }} ${{ needs.derive-version.outputs.revision }}
     needs: [derive-version, build-macos]
     if: inputs.publish
     runs-on: ubuntu-24.04
@@ -336,7 +336,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Verify both architectures and publish
+      - name: Verify both architectures before the admin publishes
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.derive-version.outputs.next }}
@@ -361,13 +361,3 @@ jobs:
               if not re.fullmatch("sha256:[0-9a-f]{64}", a["digest"]) or not a["size"]:
                   sys.exit("Incomplete asset")
           PY
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
-          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isImmutable --jq .isImmutable)" = true
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$REVISION"
-          {
-            echo "## Homebrew"
-            echo "When publishing from this page, run the following command locally. The release script handles this automatically."
-            echo '```sh'
-            echo "gh workflow run update.yml --repo compilererrors/homebrew-tap --ref main -f project=RazeCLI -f tag=$TAG"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"

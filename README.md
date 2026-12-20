@@ -146,6 +146,16 @@ Status legend:
 - Model modules in `razecli/models/` define USB IDs and constraints; registry loads them dynamically.
 - Cross-transport autosync is opt-in via `RAZECLI_AUTOSYNC=1` (disabled by default for stability).
 
+## Install with Homebrew
+
+On macOS, Homebrew installs the standalone release for Apple silicon or Intel. You can run `razecli --help` without setting up Python.
+
+```sh
+brew install compilererrors/tap/razecli
+```
+
+If Homebrew asks for confirmation, check that it names `compilererrors/tap/razecli` before you approve.
+
 ## Requirements
 
 Option A (`rawhid` backend):

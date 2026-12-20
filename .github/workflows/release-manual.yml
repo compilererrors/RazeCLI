@@ -22,7 +22,7 @@ on:
         required: false
         type: string
       publish:
-        description: Publish a verified immutable GitHub release
+        description: Publish a verified release. Use scripts/release.sh to also update Homebrew.
         required: true
         default: false
         type: boolean
@@ -328,6 +328,7 @@ jobs:
           PY
 
   publish-release:
+    name: Publish ${{ needs.derive-version.outputs.next }}
     needs: [derive-version, build-macos]
     if: inputs.publish
     runs-on: ubuntu-24.04
@@ -363,3 +364,10 @@ jobs:
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isImmutable --jq .isImmutable)" = true
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$REVISION"
+          {
+            echo "## Homebrew"
+            echo "When publishing from this page, run the following command locally. The release script handles this automatically."
+            echo '```sh'
+            echo "gh workflow run update.yml --repo compilererrors/homebrew-tap --ref main -f project=RazeCLI -f tag=$TAG"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
